@@ -251,7 +251,10 @@ fi
 #    Satisfied by ANY of: SHIP_GATE_SKIP_REVIEW=1, a draft PR, a review decision
 #    or requested reviewer, or a bot review (e.g. Codex, which lands as
 #    COMMENTED and never sets reviewDecision) with no unresolved threads.
-#    The last path is what makes the gate satisfiable on a solo repo.
+#    A clean Codex review posts no review at all, only a PR comment with a
+#    codex-review-receipt marker naming the reviewed commit; that counts too
+#    when the commit is the PR's current head.
+#    The bot paths are what make the gate satisfiable on a solo repo.
 review_decision=$(printf '%s' "$pr" | json_stdin_get "reviewDecision")
 review_requests=$(printf '%s' "$pr" | json_stdin_get "reviewRequests")
 is_draft=$(printf '%s' "$pr" | json_stdin_get "isDraft")
@@ -271,13 +274,19 @@ bot_reviewed_and_resolved() {
     query($owner: String!, $name: String!, $number: Int!) {
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
+          headRefOid
           reviews(first: 100) { nodes { author { __typename login } } }
+          comments(last: 100) { nodes { author { __typename login } body } }
           reviewThreads(first: 100) { nodes { isResolved } }
         }
       }
     }' 2>/dev/null) || return 1
   bots=$(printf '%s' "$data" | "$JQ" -r \
-    '[.data.repository.pullRequest.reviews.nodes[]? | select(.author != null and (.author.__typename == "Bot" or (.author.login | endswith("[bot]"))))] | length' 2>/dev/null)
+    'def bot: .author != null and (.author.__typename == "Bot" or (.author.login | endswith("[bot]")));
+     .data.repository.pullRequest as $p | ($p.headRefOid // "")[0:10] as $head
+     | ([$p.reviews.nodes[]? | select(bot)] | length)
+     + ([$p.comments.nodes[]? | select(bot and $head != ""
+          and (.body | contains("codex-review-receipt") and contains($head)))] | length)' 2>/dev/null)
   unresolved=$(printf '%s' "$data" | "$JQ" -r \
     '[.data.repository.pullRequest.reviewThreads.nodes[]? | select(.isResolved == false)] | length' 2>/dev/null)
   case "$bots" in ''|*[!0-9]*) return 1 ;; esac
